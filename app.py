@@ -1,5 +1,6 @@
 import json
 import os
+from typing import Any, Dict
 from fastapi import FastAPI
 from pydantic import BaseModel
 from openai import OpenAI
@@ -145,3 +146,46 @@ def ask_question(request: QuestionRequest):
         "question": request.question,
         "answer": response.choices[0].message.content
     }
+
+
+class QuestionRequest(BaseModel):
+    question: str
+    employee_data: Dict[str, Any]
+
+
+@app.post("/ask-question")
+def ask_question(request: QuestionRequest):
+
+    response = client.chat.completions.create(
+        model="qwen/qwen3-32b",
+        messages=[
+            {
+                "role": "system",
+                "content": """
+                You are an HR assistant.
+
+                Rules:
+                1. Answer only using the employee JSON provided.
+                2. Do not make assumptions.
+                3. If the information is not available, say:
+                   'The requested information is not available in the employee data.'
+                """
+            },
+            {
+                "role": "user",
+                "content": f"""
+                Employee Data:
+                {json.dumps(request.employee_data, indent=2)}
+
+                Question:
+                {request.question}
+                """
+            }
+        ]
+    )
+
+    return {
+        "question": request.question,
+        "answer": response.choices[0].message.content
+    }
+
