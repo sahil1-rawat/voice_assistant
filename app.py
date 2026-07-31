@@ -1,11 +1,11 @@
 import json
 import os
 from typing import Any, Dict
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
 from openai import OpenAI
 from dotenv import load_dotenv
-
+from openpyxl import load_workbook
 app = FastAPI()
 load_dotenv()
 
@@ -203,3 +203,153 @@ Answer: No Information
         "answer": response.choices[0].message.content
     }
 
+COLUMN_MAPPING = {
+    "mobile": [
+        "mobile",
+        "mobile no",
+        "mobileno",
+        "mobile number",
+        "phone",
+        "contact"
+    ],
+    "email": [
+        "email",
+        "email id",
+        "emailid",
+        "email address",
+        "mail"
+    ],
+    "college": [
+        "college",
+        "college name",
+        "collegename",
+        "institute",
+        "school"
+    ],
+    "category": [
+        "category",
+        "type",
+        "user type",
+        "role"
+    ]
+}
+
+
+def normalize(text):
+    return " ".join(str(text).strip().lower().split())
+
+
+def find_column(headers, aliases):
+    aliases = [a.lower() for a in aliases]
+
+    for index, header in enumerate(headers):
+        if header is None:
+            continue
+
+        if normalize(header) in aliases:
+            return index
+
+    return None
+
+
+@app.post("/import-users")
+async def import_users(file: UploadFile = File(...)):
+
+    if not file.filename.lower().endswith((".xlsx", ".xls")):
+        raise HTTPException(
+            status_code=400,
+            detail="Only Excel files are allowed."
+        )
+
+    workbook = load_workbook(file.file)
+    sheet = workbook.active
+
+    headers = [cell.value for cell in sheet[1]]
+
+    mobile_col = find_column(headers, COLUMN_MAPPING["mobile"])
+    email_col = find_column(headers, COLUMN_MAPPING["email"])
+    college_col = find_column(headers, COLUMN_MAPPING["college"])
+    category_col = find_column(headers, COLUMN_MAPPING["category"])
+
+    missing_columns = []
+
+    if mobile_col is None:
+        missing_columns.append("Mobile Number")
+
+    if email_col is None:
+        missing_columns.append("Email")
+
+    if college_col is None:
+        missing_columns.append("College Name")
+
+    if category_col is None:
+        missing_columns.append("Category")
+
+    if missing_columns:
+        raise HTTPException(
+        status_code=400,
+        detail={
+            "message": "Required columns are missing.",
+            "missingColumns": missing_columns
+        }
+    )
+
+    users = []
+    duplicates = []
+    invalid_records = []
+
+    seen_mobiles = set()
+
+    for row_no, row in enumerate(
+        sheet.iter_rows(min_row=2, values_only=True),
+        start=2,
+    ):
+
+        mobile = str(row[mobile_col] or "").strip()
+        email = str(row[email_col] or "").strip()
+        college = str(row[college_col] or "").strip()
+        category = str(row[category_col] or "").strip()
+
+        # Validate mobile
+        if len(mobile) != 10 or not mobile.isdigit():
+            invalid_records.append({
+                "row": row_no,
+                "mobileNo": mobile,
+                "reason": "Invalid Mobile Number"
+            })
+            continue
+
+        # Duplicate inside Excel
+        if mobile in seen_mobiles:
+            duplicates.append(
+
+                {
+                "row": row_no,
+                "mobileNo": mobile,
+
+            })
+            continue
+
+        seen_mobiles.add(mobile)
+
+        users.append({
+            "mobileNo": mobile,
+            "emailId": email,
+            "collegeName": college,
+            "category": category,
+        })
+
+    workbook.close()
+
+    return {
+        "success": True,
+        "message": "Excel processed successfully",
+        "totalRecords": sheet.max_row - 1,
+        "validUsers": len(users),
+        "duplicateUsers": len(duplicates),
+        "invalidUsers": len(invalid_records),
+        "users": users,
+        "duplicate mobile number": duplicates,
+        "invalidRecords": invalid_records
+    }
+                       
